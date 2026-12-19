@@ -1,0 +1,266 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Create Android project
+        run: |
+          mkdir -p app/src/main/java/com/example/browser
+
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "Browser"
+          include(":app")
+          EOF
+
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2g
+          EOF
+
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.example.browser"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.example.browser"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies {
+              implementation("com.google.android.material:material:1.12.0")
+              implementation("androidx.appcompat:appcompat:1.7.0")
+              implementation("androidx.core:core-ktx:1.13.1")
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application
+                  android:label="Браузер"
+                  android:supportsRtl="true"
+                  android:usesCleartextTraffic="true"
+                  android:theme="@style/Theme.Material3.DayNight.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden|uiMode">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/example/browser/MainActivity.kt <<'EOF'
+          package com.example.browser
+
+          import android.annotation.SuppressLint
+          import android.content.Context
+          import android.content.res.ColorStateList
+          import android.graphics.Bitmap
+          import android.os.Bundle
+          import android.text.InputType
+          import android.view.View
+          import android.view.ViewGroup
+          import android.view.inputmethod.EditorInfo
+          import android.view.inputmethod.InputMethodManager
+          import android.webkit.WebChromeClient
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import android.widget.LinearLayout
+          import androidx.activity.OnBackPressedCallback
+          import androidx.appcompat.app.AppCompatActivity
+          import com.google.android.material.button.MaterialButton
+          import com.google.android.material.color.DynamicColors
+          import com.google.android.material.color.MaterialColors
+          import com.google.android.material.progressindicator.LinearProgressIndicator
+          import com.google.android.material.textfield.TextInputEditText
+          import com.google.android.material.textfield.TextInputLayout
+          import java.net.URLEncoder
+
+          class MainActivity : AppCompatActivity() {
+              private lateinit var web: WebView
+              private lateinit var input: TextInputEditText
+              private lateinit var bar: LinearProgressIndicator
+              private val home = "https://duckduckgo.com"
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              private fun go(text: String) {
+                  val t = text.trim()
+                  if (t.isEmpty()) return
+                  val url = when {
+                      t.startsWith("http://") || t.startsWith("https://") -> t
+                      !t.contains(" ") && t.contains(".") -> "https://" + t
+                      else -> "https://duckduckgo.com/?q=" + URLEncoder.encode(t, "UTF-8")
+                  }
+                  web.loadUrl(url)
+              }
+
+              @SuppressLint("SetJavaScriptEnabled")
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  DynamicColors.applyToActivityIfAvailable(this)
+                  super.onCreate(savedInstanceState)
+
+                  val match = ViewGroup.LayoutParams.MATCH_PARENT
+                  val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.setBackgroundColor(
+                      MaterialColors.getColor(this, com.google.android.material.R.attr.colorSurface, 0)
+                  )
+
+                  // Строка поиска
+                  val box = TextInputLayout(this)
+                  box.boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+                  val r = dp(28).toFloat()
+                  box.setBoxCornerRadii(r, r, r, r)
+                  box.hint = "Поиск или адрес"
+                  input = TextInputEditText(box.context)
+                  input.setSingleLine()
+                  input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                  input.imeOptions = EditorInfo.IME_ACTION_GO
+                  box.addView(input)
+                  val boxLp = LinearLayout.LayoutParams(match, wrap)
+                  boxLp.setMargins(dp(12), dp(8), dp(12), dp(4))
+                  root.addView(box, boxLp)
+
+                  // Полоска загрузки
+                  bar = LinearProgressIndicator(this)
+                  bar.isIndeterminate = false
+                  bar.visibility = View.INVISIBLE
+                  root.addView(bar, LinearLayout.LayoutParams(match, wrap))
+
+                  // Страница
+                  web = WebView(this)
+                  web.settings.javaScriptEnabled = true
+                  web.settings.domStorageEnabled = true
+                  web.webViewClient = object : WebViewClient() {
+                      override fun onPageStarted(v: WebView?, url: String?, f: Bitmap?) {
+                          if (!input.hasFocus()) input.setText(url ?: "")
+                      }
+                      override fun onPageFinished(v: WebView?, url: String?) {
+                          bar.visibility = View.INVISIBLE
+                      }
+                  }
+                  web.webChromeClient = object : WebChromeClient() {
+                      override fun onProgressChanged(v: WebView?, p: Int) {
+                          bar.visibility = if (p >= 100) View.INVISIBLE else View.VISIBLE
+                          bar.setProgressCompat(p, true)
+                      }
+                  }
+                  root.addView(web, LinearLayout.LayoutParams(match, 0, 1f))
+
+                  // Нижняя панель кнопок
+                  val row = LinearLayout(this)
+                  row.orientation = LinearLayout.HORIZONTAL
+                  val bg = MaterialColors.getColor(this, com.google.android.material.R.attr.colorSecondaryContainer, 0)
+                  val fg = MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSecondaryContainer, 0)
+                  fun add(label: String, act: () -> Unit) {
+                      val b = MaterialButton(this)
+                      b.text = label
+                      b.textSize = 20f
+                      b.backgroundTintList = ColorStateList.valueOf(bg)
+                      b.setTextColor(fg)
+                      b.setOnClickListener { act() }
+                      val lp = LinearLayout.LayoutParams(0, wrap, 1f)
+                      lp.setMargins(dp(6), dp(4), dp(6), dp(8))
+                      row.addView(b, lp)
+                  }
+                  add("‹") { if (web.canGoBack()) web.goBack() }
+                  add("›") { if (web.canGoForward()) web.goForward() }
+                  add("⟳") { web.reload() }
+                  add("⌂") { web.loadUrl(home) }
+                  root.addView(row, LinearLayout.LayoutParams(match, wrap))
+
+                  setContentView(root)
+
+                  input.setOnEditorActionListener { v, _, _ ->
+                      go(v.text.toString())
+                      val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                      imm.hideSoftInputFromWindow(v.windowToken, 0)
+                      web.requestFocus()
+                      true
+                  }
+
+                  onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+                      override fun handleOnBackPressed() {
+                          if (web.canGoBack()) web.goBack() else {
+                              isEnabled = false
+                              onBackPressedDispatcher.onBackPressed()
+                          }
+                      }
+                  })
+
+                  web.loadUrl(home)
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk Browser.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Browser-apk
+          path: Browser.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: Браузер v${{ github.run_number }}
+          files: Browser.apk
+          
